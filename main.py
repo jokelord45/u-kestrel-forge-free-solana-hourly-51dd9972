@@ -124,9 +124,13 @@ def on_batch(state, batch):
     band = (0.015 if late_and_quiet else DRIFT_BAND) * equity
     cadence = REBALANCE_EVERY // 2 if late_and_quiet else REBALANCE_EVERY
     urgent_exit = any(held_value[s] > band and target[s] == 0.0 for s in symbols)
-    if not urgent_exit and state.seq - last_rebalance < cadence:
+    # Entering from (near-)full cash must not wait for the rebalance grid:
+    # in a 72-bar window, sitting out up to 11 extra bars of a confirmed
+    # up-trend costs more than the fee saved. The cadence only throttles
+    # rotations between names already held.
+    entering_from_cash = bool(chosen) and sum(held_value.values()) <= band
+    if not urgent_exit and not entering_from_cash and state.seq - last_rebalance < cadence:
         return []
-    last_rebalance = state.seq
 
     min_notional = int(state.hello["fees"]["min_notional_quote_units"])
     orders, cash_left = [], state.cash
@@ -150,7 +154,12 @@ def on_batch(state, batch):
                                "notional_quote_units": spend,
                                "max_slippage_bps": BUY_SLIPPAGE_BPS})
                 cash_left -= spend
-    return orders[: state.hello["caps"]["max_orders_per_bar"]]
+    orders = orders[: state.hello["caps"]["max_orders_per_bar"]]
+    if orders:
+        # Only an actual trade restarts the cadence clock; a bar where the
+        # gate admitted nobody must not push the next entry 12 bars out.
+        last_rebalance = state.seq
+    return orders
 
 
 if __name__ == "__main__":
